@@ -1,0 +1,12 @@
+{
+  "name": "chainhome",
+  "interface": { "displayName": "Chain Home" },
+  "plugins": [
+    {
+      "name": "chainhome",
+      "source": { "source": "url", "url": "https://github.com/chainhome-ai/chainhome-cli.git" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

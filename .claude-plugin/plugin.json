@@ -1,0 +1,11 @@
+{
+  "name": "chainhome",
+  "description": "Answer questions from Chain Home's record through the chainhome command",
+  "author": {
+    "name": "Chain Home",
+    "email": "contact@chainhome.ai"
+  },
+  "homepage": "https://chainhome.ai",
+  "repository": "https://github.com/chainhome-ai/chainhome-cli",
+  "license": "LicenseRef-Chain-Home-Client"
+}
