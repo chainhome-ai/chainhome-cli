@@ -85,14 +85,14 @@ Chain Home updates the guide and the recipes on its side. Gemini CLI keeps the s
 
 ## Privacy
 
-The client talks to `chainhome.ai` and to its sign-in provider, `chainhome.authkit.app`, and to nothing else. Chain Home logs your queries against your account. The client collects no analytics, and you can turn off its update check with `CHAINHOME_NO_UPDATE_CHECK=1`. The [privacy notice](https://chainhome.ai/privacy) has the details.
+The client talks to `chainhome.ai` and to its sign-in provider, `auth.chainhome.ai`, and to nothing else. Chain Home logs your queries against your account. The client collects no analytics, and you can turn off its update check with `CHAINHOME_NO_UPDATE_CHECK=1`. The [privacy notice](https://chainhome.ai/privacy) has the details.
 
 ## Verify a release
 
 Each wheel carries a build attestation, signed through Sigstore, that names the workflow and the commit that built it. To check one, download the wheel listed at https://cli.chainhome.ai/simple/chainhome-cli/ and run:
 
 ```
-gh attestation verify chainhome_cli-0.1.1-py3-none-any.whl -R chainhome-ai/chainhome-cli
+gh attestation verify chainhome_cli-0.1.2-py3-none-any.whl -R chainhome-ai/chainhome-cli
 ```
 
 ## Licence

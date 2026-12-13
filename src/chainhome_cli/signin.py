@@ -10,9 +10,10 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-DEVICE_PATH = "oauth2/device_authorization"
-TOKEN_PATH = "oauth2/token"
-REVOKE_PATH = "oauth2/revoke"
+DISCOVERY_PATH = ".well-known/openid-configuration"
+DEVICE_ENDPOINT = "device_authorization_endpoint"
+TOKEN_ENDPOINT = "token_endpoint"
+REVOKE_ENDPOINT = "revocation_endpoint"
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 SCOPE = "openid email offline_access"
 
@@ -56,6 +57,9 @@ class Provider:
 
     def url(self, path: str) -> str:
         return self.issuer.rstrip("/") + "/" + path
+
+    def same_issuer(self, issuer: object) -> bool:
+        return isinstance(issuer, str) and issuer.rstrip("/") == self.issuer.rstrip("/")
 
     def fields(self, **values: str) -> dict[str, str]:
         found = {"client_id": self.client_id, **values}
@@ -108,13 +112,7 @@ def _answer(body: bytes) -> dict:
     return found if isinstance(found, dict) else {}
 
 
-def post_form(url: str, fields: dict[str, str]) -> tuple[int, dict]:
-    request = urllib.request.Request(
-        url,
-        urllib.parse.urlencode(fields).encode(),
-        {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
-        method="POST",
-    )
+def _send(request: urllib.request.Request) -> tuple[int, dict]:
     try:
         with OPENER.open(request, timeout=HTTP_TIMEOUT) as resp:
             return resp.status, _answer(resp.read(ANSWER_CAP))
@@ -128,8 +126,48 @@ def post_form(url: str, fields: dict[str, str]) -> tuple[int, dict]:
         return err.code, _answer(body)
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as err:
         reason = getattr(err, "reason", None) or str(err) or type(err).__name__
-        host = urllib.parse.urlsplit(url).netloc
+        host = urllib.parse.urlsplit(request.full_url).netloc
         raise Unreachable(f"cannot reach the sign-in provider at {host} ({reason})") from None
+
+
+def post_form(url: str, fields: dict[str, str]) -> tuple[int, dict]:
+    request = urllib.request.Request(
+        url,
+        urllib.parse.urlencode(fields).encode(),
+        {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        method="POST",
+    )
+    return _send(request)
+
+
+def _origin(url: str) -> tuple[str, str]:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme, parts.netloc.lower()
+
+
+def discover(provider: Provider) -> dict[str, str]:
+    url = provider.url(DISCOVERY_PATH)
+    status, answer = _send(
+        urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    )
+    if status != 200 or not answer:
+        raise SignInError(
+            f"the sign-in provider at {provider.issuer} published no discovery document "
+            f"at {url} ({refusal(answer, status)})"
+        )
+    if not provider.same_issuer(answer.get("issuer")):
+        raise SignInError(
+            f"the sign-in provider's discovery document names the issuer "
+            f"{answer.get('issuer')!r}, and the sign-in settings name {provider.issuer}; "
+            "the gate admits tokens from the issuer it is set with alone"
+        )
+    home = _origin(provider.issuer)
+    found = {}
+    for name in (DEVICE_ENDPOINT, TOKEN_ENDPOINT, REVOKE_ENDPOINT):
+        value = answer.get(name)
+        if isinstance(value, str) and secure_url(value) and _origin(value) == home:
+            found[name] = value
+    return found
 
 
 def refusal(answer: dict, status: int) -> str:
@@ -325,6 +363,7 @@ class Session:
         check_provider(provider)
         self.provider = provider
         self._vault = vault
+        self._endpoints: dict[str, str] | None = None
         self.clock = clock or Clock()
         self.lock = lock or lock_path()
 
@@ -334,10 +373,21 @@ class Session:
             self._vault = Vault(self.provider)
         return self._vault
 
+    def endpoint(self, name: str) -> str:
+        if self._endpoints is None:
+            self._endpoints = discover(self.provider)
+        found = self._endpoints.get(name)
+        if not found:
+            raise SignInError(
+                f"the sign-in provider's discovery document names no {name} on "
+                f"{_origin(self.provider.issuer)[1]}, so this step cannot run"
+            )
+        return found
+
     def login(self, show, open_browser=None) -> SignedIn:
         vault = self.vault
         status, answer = post_form(
-            self.provider.url(DEVICE_PATH), self.provider.fields(scope=SCOPE)
+            self.endpoint(DEVICE_ENDPOINT), self.provider.fields(scope=SCOPE)
         )
         parts = ("device_code", "user_code", "verification_uri")
         if status != 200 or not all(isinstance(answer.get(k), str) and answer[k] for k in parts):
@@ -372,13 +422,14 @@ class Session:
 
     def _poll(self, device_code: str, interval: int, deadline: float) -> dict:
         fields = self.provider.fields(grant_type=DEVICE_GRANT, device_code=device_code)
+        token_url = self.endpoint(TOKEN_ENDPOINT)
         wait = interval
         while True:
             if self.clock.monotonic() + wait > deadline:
                 raise SignInError(CODE_EXPIRED)
             self.clock.sleep(wait)
             try:
-                status, answer = post_form(self.provider.url(TOKEN_PATH), fields)
+                status, answer = post_form(token_url, fields)
             except Unreachable:
                 wait = min(wait * 2, MAX_POLL_S)
                 continue
@@ -409,7 +460,7 @@ class Session:
         named = unverified_claims(tokens.id_token) if tokens.id_token else {}
         warnings = []
         issuer = claims.get("iss")
-        if isinstance(issuer, str) and issuer.rstrip("/") != self.provider.issuer.rstrip("/"):
+        if isinstance(issuer, str) and not self.provider.same_issuer(issuer):
             warnings.append(
                 f"the access token names the issuer {issuer}, and the sign-in settings name "
                 f"{self.provider.issuer}; the gate admits tokens from the issuer it is set "
@@ -451,10 +502,11 @@ class Session:
         if not refresh:
             raise SignInError(NOT_SIGNED_IN)
         fields = self.provider.fields(grant_type="refresh_token", refresh_token=refresh)
+        token_url = self.endpoint(TOKEN_ENDPOINT)
         for attempt in range(RENEW_TRIES):
             last = attempt + 1 == RENEW_TRIES
             try:
-                status, answer = post_form(self.provider.url(TOKEN_PATH), fields)
+                status, answer = post_form(token_url, fields)
             except Unreachable:
                 if last:
                     raise
@@ -482,8 +534,8 @@ class Session:
     def revoke(self, token: str) -> str | None:
         fields = self.provider.fields(token=token, token_type_hint="refresh_token")
         try:
-            status, answer = post_form(self.provider.url(REVOKE_PATH), fields)
-        except Unreachable as err:
+            status, answer = post_form(self.endpoint(REVOKE_ENDPOINT), fields)
+        except SignInError as err:
             return str(err)
         return None if status == 200 else refusal(answer, status)
 
